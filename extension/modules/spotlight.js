@@ -1,10 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Szymon Wilczek
 
 import Clutter from "gi://Clutter";
+import Shell from "gi://Shell";
 import St from "gi://St";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import { getShapeValue } from "../utils.js";
 import { SpotlightEffect } from "../shaders/spotlight-effect.js";
+
+const KEY_MASKS = {
+  Shift_L: Clutter.ModifierType.SHIFT_MASK,
+  Shift_R: Clutter.ModifierType.SHIFT_MASK,
+  Control_L: Clutter.ModifierType.CONTROL_MASK,
+  Control_R: Clutter.ModifierType.CONTROL_MASK,
+  Alt_L: Clutter.ModifierType.MOD1_MASK,
+  Alt_R: Clutter.ModifierType.MOD1_MASK,
+  Super_L: Clutter.ModifierType.MOD4_MASK | Clutter.ModifierType.SUPER_MASK,
+  Super_R: Clutter.ModifierType.MOD4_MASK | Clutter.ModifierType.SUPER_MASK,
+};
 
 export class Spotlight {
   constructor(settings) {
@@ -78,12 +91,9 @@ export class Spotlight {
     );
   }
 
-  isActive() {
-    return this._active;
-  }
-
   update(x, y) {
     if (!this._enabled) return;
+    if (x === this._x && y === this._y) return;
 
     this._x = x;
     this._y = y;
@@ -115,18 +125,7 @@ export class Spotlight {
   pollActivation(mask) {
     if (!this._enabled) return;
 
-    const keyMap = {
-      Shift_L: Clutter.ModifierType.SHIFT_MASK,
-      Shift_R: Clutter.ModifierType.SHIFT_MASK,
-      Control_L: Clutter.ModifierType.CONTROL_MASK,
-      Control_R: Clutter.ModifierType.CONTROL_MASK,
-      Alt_L: Clutter.ModifierType.MOD1_MASK,
-      Alt_R: Clutter.ModifierType.MOD1_MASK,
-      Super_L: Clutter.ModifierType.MOD4_MASK,
-      Super_R: Clutter.ModifierType.MOD4_MASK,
-    };
-
-    const targetMask = keyMap[this._key];
+    const targetMask = KEY_MASKS[this._key];
     const isPressed = (mask & targetMask) !== 0;
 
     if (isPressed && !this._active) {
@@ -156,6 +155,10 @@ export class Spotlight {
       opacity: 0,
     });
 
+    if (Shell.util_set_hidden_from_pick) {
+      Shell.util_set_hidden_from_pick(this._actor, true);
+    }
+
     this._effect = new SpotlightEffect();
     this._actor.add_effect(this._effect);
 
@@ -163,6 +166,11 @@ export class Spotlight {
 
     global.stage.add_child(this._actor);
     global.stage.set_child_above_sibling(this._actor, null);
+
+    // re-enabled when the actor is gone, which also covers the fade-out
+    // outliving deactivate()
+    global.compositor.disable_unredirect();
+    this._actor.connect("destroy", () => global.compositor.enable_unredirect());
 
     this._actor.ease({
       opacity: 255,

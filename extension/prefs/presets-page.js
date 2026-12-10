@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Szymon Wilczek
 
 import Adw from "gi://Adw";
 import Gtk from "gi://Gtk";
@@ -191,7 +192,7 @@ export const PresetsPage = GObject.registerClass(
         tooltip_text: "Apply Preset",
       });
       applyBtn.add_css_class("flat");
-      applyBtn.add_css_class("suggested-action");
+      applyBtn.add_css_class("accent");
       applyBtn.connect("clicked", async () => {
         if (await this._manager.applyPreset(name)) {
           const toast = new Adw.Toast({ title: `${name} applied` });
@@ -256,7 +257,7 @@ export const PresetsPage = GObject.registerClass(
             try {
               const jsonString = JSON.stringify(preset, null, 2);
               file.replace_contents_async(
-                jsonString,
+                new TextEncoder().encode(jsonString),
                 null,
                 false,
                 Gio.FileCreateFlags.NONE,

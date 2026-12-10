@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Szymon Wilczek
 
 import Clutter from "gi://Clutter";
+import Shell from "gi://Shell";
 import St from "gi://St";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 
 import { MagnifierClipEffect } from "../shaders/magnifier-clip-effect.js";
 import { SceneCloner } from "./scene-cloner.js";
+import { DEBUG, debugLog } from "../debug.js";
 
 // key symbol mapping
 const KEY_MAP = {
@@ -19,6 +22,25 @@ const KEY_MAP = {
   Super_R: Clutter.KEY_Super_R,
 };
 
+const CONFIG_KEYS = [
+  "magnifier-enabled",
+  "magnifier-key",
+  "magnifier-zoom",
+  "size",
+  "border-weight",
+  "corner-radius",
+  "rotation",
+];
+
+function activationMaskFor(key) {
+  if (key.includes("Shift")) return Clutter.ModifierType.SHIFT_MASK;
+  if (key.includes("Control")) return Clutter.ModifierType.CONTROL_MASK;
+  if (key.includes("Alt")) return Clutter.ModifierType.MOD1_MASK;
+  if (key.includes("Super"))
+    return Clutter.ModifierType.MOD4_MASK | Clutter.ModifierType.SUPER_MASK;
+  return Clutter.ModifierType.SHIFT_MASK;
+}
+
 export class Magnifier {
   constructor(settings, physics) {
     this._settings = settings;
@@ -29,7 +51,27 @@ export class Magnifier {
     this._sceneCloner = null;
     this._active = false;
     this._keyPressed = false;
+    this._unredirectDisabled = false;
     this._lastLogTime = null;
+    this._config = null;
+    this._readConfig();
+    this._settingsChangedId = this._settings.connect("changed", (_s, key) => {
+      if (CONFIG_KEYS.includes(key)) this._readConfig();
+    });
+  }
+
+  _readConfig() {
+    const key = this._settings.get_string("magnifier-key") || "Shift_L";
+    this._config = {
+      enabled: this._settings.get_boolean("magnifier-enabled"),
+      keySymbol: KEY_MAP[key] || Clutter.KEY_Shift_L,
+      activationMask: activationMaskFor(key),
+      size: this._settings.get_int("size") || 100,
+      zoom: this._settings.get_double("magnifier-zoom") || 2.0,
+      borderWeight: this._settings.get_int("border-weight") || 4,
+      cornerRadius: this._settings.get_int("corner-radius") || 50,
+      rotation: this._settings.get_int("rotation") || 0,
+    };
   }
 
   /**
@@ -51,16 +93,25 @@ export class Magnifier {
     });
     this._group.add_child(this._contentGroup);
 
-    Main.layoutManager.addChrome(this._group, {
-      trackFullscreen: true,
-    });
+    if (Shell.util_set_hidden_from_pick) {
+      Shell.util_set_hidden_from_pick(this._group, true);
+      Shell.util_set_hidden_from_pick(this._contentGroup, true);
+    }
+
+    Main.layoutManager.addChrome(this._group);
   }
 
   /**
    * Destroy magnifier and clean up resources
    */
   destroy() {
+    if (this._settingsChangedId) {
+      this._settings.disconnect(this._settingsChangedId);
+      this._settingsChangedId = null;
+    }
+
     this._cleanupResources();
+    this._setUnredirect(true);
 
     if (this._group) {
       Main.layoutManager.removeChrome(this._group);
@@ -89,12 +140,7 @@ export class Magnifier {
    * Get activation mask based on settings
    */
   getActivationMask() {
-    const key = this._settings.get_string("magnifier-key") || "Shift_L";
-    if (key.includes("Shift")) return Clutter.ModifierType.SHIFT_MASK;
-    if (key.includes("Control")) return Clutter.ModifierType.CONTROL_MASK;
-    if (key.includes("Alt")) return Clutter.ModifierType.MOD1_MASK;
-    if (key.includes("Super")) return Clutter.ModifierType.SUPER_MASK;
-    return Clutter.ModifierType.SHIFT_MASK;
+    return this._config.activationMask;
   }
 
   /**
@@ -110,12 +156,7 @@ export class Magnifier {
       return false;
     }
 
-    const activationKey =
-      this._settings.get_string("magnifier-key") || "Shift_L";
-    const keyName = event.get_key_symbol();
-    const targetKey = KEY_MAP[activationKey] || Clutter.KEY_Shift_L;
-
-    if (keyName !== targetKey) {
+    if (event.get_key_symbol() !== this._config.keySymbol) {
       return false;
     }
 
@@ -137,7 +178,7 @@ export class Magnifier {
    * @param {number} mask - Current modifier mask
    */
   pollActivation(mask) {
-    if (!this._settings.get_boolean("magnifier-enabled")) {
+    if (!this._config.enabled) {
       if (this._active) {
         this.deactivate();
       }
@@ -159,7 +200,7 @@ export class Magnifier {
    */
   activate() {
     if (!this._group) return;
-    if (!this._settings.get_boolean("magnifier-enabled")) return;
+    if (!this._config.enabled) return;
 
     const isInterruptedExit = this._group.visible && this._group.opacity > 0;
     if (this._active && !isInterruptedExit) {
@@ -170,7 +211,7 @@ export class Magnifier {
       return;
     }
 
-    console.log("[Arcane] Magnifier ACTIVATED");
+    debugLog("[Arcane] Magnifier ACTIVATED");
     this._active = true;
 
     this._group.remove_all_transitions();
@@ -195,6 +236,9 @@ export class Magnifier {
       this._group.add_effect(this._clipEffect);
     }
 
+    // keep unredirect off while it is on screen
+    this._setUnredirect(false);
+
     // show with animation
     this._group.visible = true;
     this._group.ease({
@@ -212,7 +256,7 @@ export class Magnifier {
   deactivate() {
     if (!this._active || !this._group) return;
 
-    console.log("[Arcane] Magnifier DEACTIVATED");
+    debugLog("[Arcane] Magnifier DEACTIVATED");
     this._active = false;
 
     this._group.remove_all_transitions();
@@ -226,6 +270,7 @@ export class Magnifier {
         if (!this._active) {
           this._group.visible = false;
           this._cleanupResources();
+          this._setUnredirect(true);
         }
       },
     });
@@ -239,11 +284,7 @@ export class Magnifier {
   update(curX, curY) {
     if (!this._group || !this._active) return;
 
-    const size = this._settings.get_int("size") || 100;
-    const zoom = this._settings.get_double("magnifier-zoom") || 2.0;
-    const borderWeight = this._settings.get_int("border-weight") || 4;
-    const cornerRadius = this._settings.get_int("corner-radius") || 50;
-    const rotation = this._settings.get_int("rotation") || 0;
+    const { size, zoom, borderWeight, cornerRadius, rotation } = this._config;
 
     // calculate magnifier size
     const outerHalf = size / 2;
@@ -253,42 +294,68 @@ export class Magnifier {
     const magnifierRadius = Math.round(maxRadiusPx * (cornerRadius / 50.0));
 
     // debug logging
-    if (!this._lastLogTime || Date.now() - this._lastLogTime > 2000) {
+    if (
+      DEBUG &&
+      (!this._lastLogTime || Date.now() - this._lastLogTime > 2000)
+    ) {
       console.log(
         `[Arcane Magnifier] size=${size}, diameter=${magnifierDiameter}`,
       );
       this._lastLogTime = Date.now();
     }
 
-    // update sizes
-    this._group.set_size(magnifierDiameter, magnifierDiameter);
+    // shape only changes with the settings, updating the clip uniforms
+    // queues a repaint, so skip it while it stays the same
+    const shapeKey = `${magnifierDiameter}:${magnifierRadius}:${rotation}`;
+    if (shapeKey !== this._shapeKey || this._clipEffect !== this._shapeEffect) {
+      this._shapeKey = shapeKey;
+      this._shapeEffect = this._clipEffect;
 
-    if (this._clipEffect) {
-      this._clipEffect.updateUniforms(
-        magnifierDiameter,
-        magnifierDiameter,
-        magnifierRadius,
+      // update sizes
+      this._group.set_size(magnifierDiameter, magnifierDiameter);
+
+      if (this._clipEffect) {
+        this._clipEffect.updateUniforms(
+          magnifierDiameter,
+          magnifierDiameter,
+          magnifierRadius,
+        );
+      }
+
+      // rotation
+      this._group.set_pivot_point(0.5, 0.5);
+      this._group.set_rotation_angle(Clutter.RotateAxis.Z_AXIS, rotation);
+
+      this._contentGroup.set_size(magnifierDiameter, magnifierDiameter);
+      this._contentGroup.set_pivot_point(0.5, 0.5);
+      this._contentGroup.set_rotation_angle(
+        Clutter.RotateAxis.Z_AXIS,
+        -rotation,
       );
     }
 
-    // rotation
-    this._group.set_pivot_point(0.5, 0.5);
-    this._group.set_rotation_angle(Clutter.RotateAxis.Z_AXIS, rotation);
-
-    this._contentGroup.set_size(magnifierDiameter, magnifierDiameter);
-    this._contentGroup.set_pivot_point(0.5, 0.5);
-    this._contentGroup.set_rotation_angle(Clutter.RotateAxis.Z_AXIS, -rotation);
-
     // position
-    this._group.set_position(
-      curX - magnifierDiameter / 2,
-      curY - magnifierDiameter / 2,
-    );
+    const x = Math.fround(curX - magnifierDiameter / 2);
+    const y = Math.fround(curY - magnifierDiameter / 2);
+    if (this._group.x !== x || this._group.y !== y)
+      this._group.set_position(x, y);
 
     // update scene clones
     if (this._sceneCloner) {
       this._sceneCloner.update(curX, curY, zoom, magnifierDiameter);
     }
+  }
+
+  /**
+   * Toggle fullscreen unredirection, keeping disable/enable calls balanced
+   * @param {boolean} enabled - Whether unredirect should be allowed
+   */
+  _setUnredirect(enabled) {
+    if (enabled === !this._unredirectDisabled) return;
+
+    if (enabled) global.compositor.enable_unredirect();
+    else global.compositor.disable_unredirect();
+    this._unredirectDisabled = !enabled;
   }
 
   _cleanupResources() {

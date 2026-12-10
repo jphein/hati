@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Szymon Wilczek
 
 import Gio from "gi://Gio";
 import GLib from "gi://GLib";
+import { debugLog } from "../debug.js";
 
 export class PresetsManager {
   constructor(settings, schema) {
@@ -116,7 +118,7 @@ export class PresetsManager {
   }
 
   async savePreset(name) {
-    console.log(`[Arcane Presets] Saving preset: ${name}`);
+    debugLog(`[Arcane Presets] Saving preset: ${name}`);
     const currentConfig = {};
 
     this._keys.forEach((key) => {
@@ -133,7 +135,7 @@ export class PresetsManager {
     presets[name] = currentConfig;
 
     const success = await this._writePresets(presets);
-    console.log(`[Arcane Presets] Save result: ${success}`);
+    debugLog(`[Arcane Presets] Save result: ${success}`);
     return success;
   }
 
@@ -156,7 +158,7 @@ export class PresetsManager {
   }
 
   async applyPreset(name) {
-    console.log(`[Arcane Presets] Applying preset: ${name}`);
+    debugLog(`[Arcane Presets] Applying preset: ${name}`);
 
     let preset = (await this.getUserPresets())[name];
     if (!preset) {
@@ -169,7 +171,7 @@ export class PresetsManager {
     }
 
     const presetKeys = Object.keys(preset);
-    console.log(
+    debugLog(
       `[Arcane Presets] Preset data found. Keys in preset: ${presetKeys.join(", ")}`,
     );
 
@@ -209,7 +211,7 @@ export class PresetsManager {
   }
 
   async deletePreset(name) {
-    console.log(`[Arcane Presets] Deleting preset: ${name}`);
+    debugLog(`[Arcane Presets] Deleting preset: ${name}`);
     const presets = await this.getPresets();
     if (presets[name]) {
       delete presets[name];
