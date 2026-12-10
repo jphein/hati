@@ -293,7 +293,7 @@ export default class HatiExtension extends Extension {
   // never been written, copy JP's upstream Hati values (/org/gnome/shell/extensions/hati/) for every
   // key we share. `dconf dump` runs asynchronously, so enabling never waits on it; the old path is
   // only read.
-  _migrateFromHati(gen) {
+  _migrateFromHati(gen, argv = ["dconf", "dump", "/org/gnome/shell/extensions/hati/"]) {
     const s = this._settings;
     if (s.get_boolean("migrated-from-hati")) return;
     const keys = s.settings_schema.list_keys();
@@ -303,7 +303,7 @@ export default class HatiExtension extends Extension {
     }
     try {
       const proc = Gio.Subprocess.new(
-        ["dconf", "dump", "/org/gnome/shell/extensions/hati/"],
+        argv, // dconf dump of the old path; a test passes another reader (tools/fixes-checks.sh, check 5)
         Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE,
       );
       proc.communicate_utf8_async(null, null, (p, res) => {

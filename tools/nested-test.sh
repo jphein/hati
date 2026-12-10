@@ -93,7 +93,7 @@ dbus-run-session -- bash -c "
     echo \"$LABEL prefs errors: \$(grep -ciE 'JS ERROR|TypeError|SyntaxError|ReferenceError' $LOG)\"
     grep -iE -A3 'JS ERROR|TypeError|SyntaxError|ReferenceError' $LOG | head -8
   fi
-  [ -n '${FIXES:-}' ] && bash $PWD/tools/fixes-checks.sh '$UUID'
+  [ -n '${FIXES:-}' ] && { bash $PWD/tools/fixes-checks.sh '$UUID' || echo 'FIXES FAILED'; }
   # disposed-actor check: force the magnifier on, open a window, close it
   ev \"let e=Main.extensionManager.lookup('$UUID')?.stateObj; if(e&&e._magnifier){e._magnifier.pollActivation=()=>{}; e._magnifier.activate(); if(e._wake) e._wake(); 'mag on'} else 'no magnifier'\" | tail -1
   WAYLAND_DISPLAY=wl-hati-test GDK_BACKEND=wayland zenity --info --text=hati-test >/dev/null 2>&1 & Z=\$!
