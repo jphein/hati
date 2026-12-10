@@ -41,15 +41,20 @@ export default class HatiExtension extends Extension {
     this._settings = null;
     this._settingsChangedId = null;
     this._indicator = null;
+    // bumped by every enable and disable: an enable whose await outlived a disable, and an async migration
+    // that completes after one, see a newer generation and do nothing (merge review r1 item 4)
+    this._gen = 0;
   }
 
   async enable() {
     debugLog("[Arcane] Enabling cursor highlighter...");
+    const gen = ++this._gen;
 
     await initShaders(this.path);
+    if (gen !== this._gen) return; // disabled while the shaders loaded
 
     this._settings = this.getSettings();
-    this._migrateFromHati();
+    this._migrateFromHati(gen);
     this._interfaceSettings = new Gio.Settings({
       schema_id: "org.gnome.desktop.interface",
     });
@@ -79,9 +84,6 @@ export default class HatiExtension extends Extension {
       return;
     }
 
-    this._rgbEnabled = this._settings.get_boolean("rgb-enabled");
-    this._rgbSpeed = this._settings.get_double("rgb-speed");
-
     this._createHighlightActor();
 
     debugLog("[Arcane] Enabled successfully");
@@ -89,6 +91,7 @@ export default class HatiExtension extends Extension {
 
   disable() {
     debugLog("[Arcane] Disabling cursor highlighter...");
+    this._gen++;
 
     if (this._indicator) {
       this._indicator.destroy();
@@ -121,6 +124,9 @@ export default class HatiExtension extends Extension {
     if (this._outerRing) {
       return; // already created!
     }
+
+    this._rgbEnabled = this._settings.get_boolean("rgb-enabled");
+    this._rgbSpeed = this._settings.get_double("rgb-speed");
 
     this._containerActor = new St.Widget({
       style_class: "hati-container",
@@ -176,6 +182,7 @@ export default class HatiExtension extends Extension {
     this._spotlight = new Spotlight(this._settings);
     this._arcane = new Arcane(this._settings, this._interfaceSettings);
     this._casting = 0; // active screen-cast handles (OBS, portals)
+    this._castHandles = new Set(); // { handle, id }: each handle's "stopped" connection, released on teardown
     this._applySubtle();
     this._realmTint = null;
     this._realmPulse = new RealmPulse(this._settings, (rgb) => this._setRealmTint(rgb));
@@ -184,14 +191,7 @@ export default class HatiExtension extends Extension {
     // goes through the portal), so this is event-driven and costs nothing when nobody records.
     try {
       this._rac = global.backend.get_remote_access_controller();
-      this._racId = this._rac.connect("new-handle", (_c, handle) => {
-        this._casting++;
-        this._applySubtle();
-        handle.connect("stopped", () => {
-          this._casting = Math.max(0, this._casting - 1);
-          this._applySubtle();
-        });
-      });
+      this._racId = this._rac.connect("new-handle", (_c, handle) => this._onCastHandle(handle));
     } catch (e) {
       this._rac = null;
     }
@@ -293,7 +293,7 @@ export default class HatiExtension extends Extension {
   // never been written, copy JP's upstream Hati values (/org/gnome/shell/extensions/hati/) for every
   // key we share. `dconf dump` runs asynchronously, so enabling never waits on it; the old path is
   // only read.
-  _migrateFromHati() {
+  _migrateFromHati(gen) {
     const s = this._settings;
     if (s.get_boolean("migrated-from-hati")) return;
     const keys = s.settings_schema.list_keys();
@@ -309,6 +309,11 @@ export default class HatiExtension extends Extension {
       proc.communicate_utf8_async(null, null, (p, res) => {
         try {
           const [, out] = p.communicate_utf8_finish(res);
+          if (gen !== this._gen) return; // disabled meanwhile: the next enable migrates
+          if (keys.some((k) => k !== "migrated-from-hati" && s.get_user_value(k) !== null)) {
+            s.set_boolean("migrated-from-hati", true); // values were written while dconf ran: keep them
+            return;
+          }
           let copied = 0;
           for (const line of (out || "").split("\n")) {
             const m = line.match(/^([a-z0-9-]+)=(.*)$/);
@@ -385,6 +390,15 @@ export default class HatiExtension extends Extension {
         this._realmPulse = null;
       }
       if (this._rac && this._racId) this._rac.disconnect(this._racId);
+      for (const c of this._castHandles ?? []) {
+        try {
+          c.handle.disconnect(c.id);
+        } catch (e) {
+          // the handle is already gone
+        }
+      }
+      this._castHandles = null;
+      this._casting = 0;
       this._rac = null;
       this._racId = 0;
       if (this._keybound) Main.wm.removeKeybinding("subtle-toggle-key");
@@ -643,6 +657,26 @@ export default class HatiExtension extends Extension {
     this._refreshStyle();
   }
 
+  // A screen cast started: subtle while it runs. Its "stopped" connection is kept so teardown can release it; a
+  // handle that outlived a disable must never decrement a later enable's count (merge review r1 item 2).
+  _onCastHandle(handle) {
+    if (!this._castHandles) return;
+    this._casting++;
+    this._applySubtle();
+    const entry = { handle, id: 0 };
+    entry.id = handle.connect("stopped", () => {
+      try {
+        handle.disconnect(entry.id);
+      } catch (e) {
+        // already gone
+      }
+      if (!this._castHandles?.delete(entry)) return;
+      this._casting = Math.max(0, this._casting - 1);
+      this._applySubtle();
+    });
+    this._castHandles.add(entry);
+  }
+
   _applySubtle() {
     if (!this._arcane) return;
     const auto = this._settings.get_boolean("recording-auto-subtle") && this._casting > 0;
@@ -682,7 +716,7 @@ export default class HatiExtension extends Extension {
     this._canvas.set_size(totalSize, totalSize);
     this._canvas.queue_repaint();
 
-    this._containerActor.set_opacity(255);
+    if (!this._autoHide?.isHidden()) this._containerActor.set_opacity(255);
   }
 
   _drawHighlight(area) {

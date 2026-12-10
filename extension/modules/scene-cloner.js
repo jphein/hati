@@ -248,8 +248,9 @@ export class SceneCloner {
     if (!actors) return;
 
     for (const actor of actors) {
+      let clone = null;
       try {
-        const clone = new Clutter.Clone({
+        clone = new Clutter.Clone({
           source: actor,
           reactive: false,
         });
@@ -263,7 +264,8 @@ export class SceneCloner {
 
         this._windowClones.push(clone);
       } catch (e) {
-        // skip windows that fail to clone
+        // skip windows that fail to clone; a clone already made is released with its destroy watch
+        if (clone && !this._windowClones.includes(clone)) this._dropWindowClone(clone);
         debugLog(`[Arcane SceneCloner] Skipping window: ${e.message}`);
       }
     }
