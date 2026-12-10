@@ -307,9 +307,11 @@ export default class HatiExtension extends Extension {
         Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE,
       );
       proc.communicate_utf8_async(null, null, (p, res) => {
+        // disabled meanwhile: nothing is written on ANY completion path, a failed read included, so the next
+        // enable migrates (merge review r2 item 1)
+        if (gen !== this._gen) return;
         try {
           const [, out] = p.communicate_utf8_finish(res);
-          if (gen !== this._gen) return; // disabled meanwhile: the next enable migrates
           if (keys.some((k) => k !== "migrated-from-hati" && s.get_user_value(k) !== null)) {
             s.set_boolean("migrated-from-hati", true); // values were written while dconf ran: keep them
             return;
