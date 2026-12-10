@@ -93,7 +93,7 @@ dbus-run-session -- bash -c "
     echo \"$LABEL prefs errors: \$(grep -ciE 'JS ERROR|TypeError|SyntaxError|ReferenceError' $LOG)\"
     grep -iE -A3 'JS ERROR|TypeError|SyntaxError|ReferenceError' $LOG | head -8
   fi
-  [ -n '${FIXES:-}' ] && { bash $PWD/tools/fixes-checks.sh '$UUID' || echo 'FIXES FAILED'; }
+  [ -n '${FIXES:-}' ] && { bash $PWD/tools/fixes-checks.sh '$UUID' || touch $T/fixes-failed; }
   # disposed-actor check: force the magnifier on, open a window, close it
   ev \"let e=Main.extensionManager.lookup('$UUID')?.stateObj; if(e&&e._magnifier){e._magnifier.pollActivation=()=>{}; e._magnifier.activate(); if(e._wake) e._wake(); 'mag on'} else 'no magnifier'\" | tail -1
   WAYLAND_DISPLAY=wl-hati-test GDK_BACKEND=wayland zenity --info --text=hati-test >/dev/null 2>&1 & Z=\$!
@@ -105,3 +105,6 @@ dbus-run-session -- bash -c "
   kill \$SP; wait \$SP 2>/dev/null
 "
 grep -iE "hati.*(error|exception)|JS ERROR" $LOG | head -5
+# a failed lifecycle check fails the run (the session above is torn down first)
+[ -e "$T/fixes-failed" ] && { echo "FIXES FAILED"; exit 1; }
+exit 0
