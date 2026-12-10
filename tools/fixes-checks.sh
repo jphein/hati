@@ -26,7 +26,7 @@ ev "Main.extensionManager.enableExtension('$UUID'); 'on'" >/dev/null; sleep 2
 
 # 3. enabling through the master toggle reads rgb-enabled (r1 item 3; inherited from upstream)
 ev "Main.extensionManager.disableExtension('$UUID'); 'off'" >/dev/null; sleep 1
-ev "const s = $E.getSettings(); s.set_boolean('enabled', false); s.set_boolean('rgb-enabled', true); 'set'" >/dev/null
+ev "const s = $E.getSettings(); s.set_boolean('enabled', false); s.set_boolean('rgb-enabled', true); $E._rgbEnabled = undefined; $E._rgbSpeed = undefined; 'set (a fresh instance holds neither)'" >/dev/null
 ev "Main.extensionManager.enableExtension('$UUID'); 'on'" >/dev/null; sleep 2
 ev "$E._settings.set_boolean('enabled', true); 'toggled'" >/dev/null; sleep 1
 verdict "3 rgb read on toggle-enable" "$(val "$(ev "String($E._rgbEnabled)")")" true
