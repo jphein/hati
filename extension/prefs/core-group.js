@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Szymon Wilczek
 
 import Adw from "gi://Adw";
 import Gtk from "gi://Gtk";
@@ -15,6 +16,18 @@ export function buildCoreGroup(settings) {
   });
   settings.bind("enabled", enableRow, "active", Gio.SettingsBindFlags.DEFAULT);
   group.add(enableRow);
+
+  const indicatorRow = new Adw.SwitchRow({
+    title: "Show Panel Icon",
+    subtitle: "Show the Hati icon in the top bar",
+  });
+  settings.bind(
+    "show-indicator",
+    indicatorRow,
+    "active",
+    Gio.SettingsBindFlags.DEFAULT,
+  );
+  group.add(indicatorRow);
 
   const shapeModel = new Gtk.StringList();
   shapeModel.append("Circle");

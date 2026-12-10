@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Szymon Wilczek
 
 import Gio from "gi://Gio";
+import { debugLog } from "../debug.js";
 
 let _shaderCache = {};
 let _loadedShaders = {};
@@ -81,7 +83,7 @@ export async function initShaders(extensionPath) {
     code: spotlightCode,
   };
 
-  console.log("[Arcane Shaders] All shaders initialized");
+  debugLog("[Arcane Shaders] All shaders initialized");
 }
 
 /**

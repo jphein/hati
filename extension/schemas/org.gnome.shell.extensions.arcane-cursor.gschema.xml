@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: GPL-3.0-or-later
+  Copyright (C) 2026 Szymon Wilczek
+-->
 <schemalist>
   <schema id="org.gnome.shell.extensions.arcane-cursor" path="/org/gnome/shell/extensions/arcane-cursor/">
     
@@ -6,6 +10,12 @@
       <default>true</default>
       <summary>Enable the Arcane Cursor aura</summary>
       <description>Master toggle for cursor highlighting</description>
+    </key>
+
+    <key name="show-indicator" type="b">
+      <default>true</default>
+      <summary>Show panel indicator</summary>
+      <description>Show the Hati icon in the top bar</description>
     </key>
     
     <key name="color" type="s">

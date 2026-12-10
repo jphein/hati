@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Szymon Wilczek
 
 import Clutter from "gi://Clutter";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
+import { debugLog } from "../debug.js";
 
 /**
  * Manages cloning of desktop scene elements (background, windows, panel)
@@ -18,14 +20,15 @@ export class SceneCloner {
 
     // timing
     this._lastWindowRebuild = null;
+    this._needsRebuild = false;
+    this._restackedId = null;
   }
 
   /**
    * Arcane Cursor: a window clone watches its source actor. When the window closes, Mutter disposes
-   * the MetaWindowActor; upstream kept the clone (and `_sourceActor`) until the next 500 ms
-   * rebuild and read `.x`/`.y` from the disposed actor every frame ("MetaWindowActorWayland …
-   * has been already disposed", scene-cloner.js:90). Now the clone is dropped on the source's
-   * `destroy`, and its handler is disconnected while the source is still alive.
+   * the MetaWindowActor; a clone kept until the next rebuild read `.x`/`.y` from the disposed actor
+   * every frame ("MetaWindowActorWayland … has been already disposed"). Now the clone is dropped on
+   * the source's `destroy`, and its handler is disconnected while the source is still alive.
    */
   _trackSource(clone, actor) {
     clone._sourceActor = actor;
@@ -70,12 +73,25 @@ export class SceneCloner {
     this._createBackgroundClone();
     this._rebuildWindowClones();
     this._createPanelClone();
+
+    // rebuild on the next frame after a restack instead of waiting for
+    // the periodic rebuild, so a raised window shows up immediately.
+    // init() runs again when the magnifier is re-activated during its
+    // closing animation, so only connect once
+    this._restackedId ??= global.display.connect("restacked", () => {
+      this._needsRebuild = true;
+    });
   }
 
   /**
    * Destroy all clones and clean up resources
    */
   destroy() {
+    if (this._restackedId) {
+      global.display.disconnect(this._restackedId);
+      this._restackedId = null;
+    }
+
     if (this._bgClone) {
       this._contentGroup.remove_child(this._bgClone);
       this._bgClone.destroy();
@@ -101,126 +117,140 @@ export class SceneCloner {
    * @param {boolean} rebuildWindows - Whether to rebuild window clones
    */
   update(curX, curY, zoom, diameter, rebuildWindows = false) {
-    // periodically rebuild window clones (every 500ms)
+    // periodically re-check the window set (every 500ms),
+    // clones are only recreated when it actually changed
     if (
       rebuildWindows ||
+      this._needsRebuild ||
       !this._lastWindowRebuild ||
       Date.now() - this._lastWindowRebuild > 500
     ) {
-      this._rebuildWindowClones();
+      this._syncWindowClones();
       this._lastWindowRebuild = Date.now();
+      this._needsRebuild = false;
     }
 
     // transform all clones
-    const allLayers = [
-      ...this._windowClones,
-      this._bgClone,
-      this._panelClone,
-    ].filter((x) => x);
+    for (const clone of this._windowClones)
+      this._transformClone(clone, curX, curY, zoom, diameter);
+    if (this._bgClone)
+      this._transformClone(this._bgClone, curX, curY, zoom, diameter);
+    if (this._panelClone)
+      this._transformClone(this._panelClone, curX, curY, zoom, diameter);
+  }
 
-    allLayers.forEach((clone) => {
-      if (!clone) return;
+  _transformClone(clone, curX, curY, zoom, diameter) {
+    let sourceX = 0;
+    let sourceY = 0;
 
-      let sourceX = 0;
-      let sourceY = 0;
+    if (clone._sourceGone) return; // its window closed; the destroy handler drops it
+    if (clone._sourceActor) {
+      sourceX = clone._sourceActor.x;
+      sourceY = clone._sourceActor.y;
+    }
 
-      if (clone._sourceGone) return; // its window closed; the destroy handler drops it
-      if (clone._sourceActor) {
-        sourceX = clone._sourceActor.x;
-        sourceY = clone._sourceActor.y;
+    const scale = Math.fround(zoom);
+    const tx = Math.fround(diameter / 2 - (curX - sourceX) * zoom);
+    const ty = Math.fround(diameter / 2 - (curY - sourceY) * zoom);
+    if (clone.scale_x !== scale || clone.scale_y !== scale)
+      clone.set_scale(scale, scale);
+    if (clone.translation_x !== tx || clone.translation_y !== ty)
+      clone.set_translation(tx, ty, 0);
+  }
+
+  /**
+   * Window actors that should be visible in the magnifier, bottom to top
+   * @returns {Array|null} - null if the window list could not be read
+   */
+  _visibleWindowActors() {
+    let actors = [];
+    let workspace = null;
+    try {
+      actors = global.get_window_actors();
+      workspace = global.workspace_manager.get_active_workspace();
+    } catch (e) {
+      debugLog(`[Arcane SceneCloner] Failed to get windows: ${e}`);
+      return null;
+    }
+
+    return actors.filter((actor) => {
+      try {
+        const win = actor.meta_window;
+        if (!win || win.is_hidden() || win.minimized) return false;
+        if (!win.located_on_workspace(workspace)) return false;
+        return actor.visible;
+      } catch (e) {
+        debugLog(`[Arcane SceneCloner] Skipping window: ${e.message}`);
+        return false;
       }
-
-      clone.set_scale(zoom, zoom);
-      clone.set_translation(
-        diameter / 2 - (curX - sourceX) * zoom,
-        diameter / 2 - (curY - sourceY) * zoom,
-        0,
-      );
     });
+  }
+
+  /**
+   * Rebuild window clones only if the visible windows or their stacking
+   * order changed since the last rebuild
+   */
+  _syncWindowClones() {
+    const actors = this._visibleWindowActors();
+    if (!actors) return;
+
+    const unchanged =
+      actors.length === this._windowClones.length &&
+      actors.every((actor, i) => this._windowClones[i]._sourceActor === actor);
+    if (unchanged) return;
+
+    this._rebuildWindowClones(actors);
   }
 
   _createBackgroundClone() {
     if (this._bgClone) return;
 
-    // try bgManagers first
+    // clone the whole background group: it holds the wallpaper of every
+    // monitor at that monitor's position, and keeps doing so when the
+    // wallpaper changes and its actors are replaced
     try {
-      const bgManagers = Main.layoutManager._bgManagers;
-      if (bgManagers && bgManagers.length > 0) {
-        const bgManager = bgManagers[0];
-        if (bgManager && bgManager.backgroundActor) {
-          this._bgClone = new Clutter.Clone({
-            source: bgManager.backgroundActor,
-            reactive: false,
-          });
-          this._bgClone._sourceActor = { x: 0, y: 0 };
-          this._contentGroup.insert_child_at_index(this._bgClone, 0);
-          return;
-        }
+      const bgGroup = Main.layoutManager._backgroundGroup;
+      if (bgGroup) {
+        this._bgClone = new Clutter.Clone({
+          source: bgGroup,
+          reactive: false,
+        });
+        this._bgClone._sourceActor = { x: 0, y: 0 };
+        this._contentGroup.insert_child_at_index(this._bgClone, 0);
+        return;
       }
     } catch (e) {
-      console.log(`[Arcane SceneCloner] bgManagers failed: ${e}`);
+      debugLog(`[Arcane SceneCloner] backgroundGroup failed: ${e}`);
     }
 
-    // fallback to backgroundGroup
+    // fallback to the first monitor's background
     try {
-      const bgGroup = Main.layoutManager.backgroundGroup;
-      if (bgGroup && bgGroup.get_n_children() > 0) {
-        const bgActor = bgGroup.get_child_at_index(0);
-        if (bgActor) {
-          this._bgClone = new Clutter.Clone({
-            source: bgActor,
-            reactive: false,
-          });
-          this._bgClone._sourceActor = { x: 0, y: 0 };
-          this._contentGroup.insert_child_at_index(this._bgClone, 0);
-          return;
-        }
+      const bgActor = Main.layoutManager._bgManagers?.[0]?.backgroundActor;
+      if (bgActor) {
+        this._bgClone = new Clutter.Clone({
+          source: bgActor,
+          reactive: false,
+        });
+        this._bgClone._sourceActor = { x: 0, y: 0 };
+        this._contentGroup.insert_child_at_index(this._bgClone, 0);
       }
     } catch (e) {
-      console.log(`[Arcane SceneCloner] backgroundGroup failed: ${e}`);
+      debugLog(`[Arcane SceneCloner] bgManagers failed: ${e}`);
     }
   }
 
-  _rebuildWindowClones() {
+  _rebuildWindowClones(actors = this._visibleWindowActors()) {
     if (!this._contentGroup) return;
 
     // clean up old clones
     for (const clone of [...this._windowClones]) this._dropWindowClone(clone);
     this._windowClones = [];
+    if (!actors) return;
 
-    // get windows from active workspace
-    let windows = [];
-    try {
-      const workspace = global.workspace_manager.get_active_workspace();
-      windows = workspace.list_windows();
-    } catch (e) {
-      console.log(`[Arcane SceneCloner] Failed to get windows: ${e}`);
-      return;
-    }
-
-    // sort by stacking order
-    try {
-      windows.sort((a, b) => {
-        const actorA = a.get_compositor_private();
-        const actorB = b.get_compositor_private();
-        if (!actorA || !actorB) return 0;
-        const indexA = global.window_group.get_child_index(actorA);
-        const indexB = global.window_group.get_child_index(actorB);
-        return indexA - indexB;
-      });
-    } catch (e) {
-      // continue with unsorted windows
-    }
-
-    // clone each visible window (including popups and transients)
-    for (const win of windows) {
+    for (const actor of actors) {
+      let clone = null;
       try {
-        if (win.is_hidden() || win.minimized) continue;
-
-        const actor = win.get_compositor_private();
-        if (!actor || !actor.visible) continue;
-
-        const clone = new Clutter.Clone({
+        clone = new Clutter.Clone({
           source: actor,
           reactive: false,
         });
@@ -234,8 +264,9 @@ export class SceneCloner {
 
         this._windowClones.push(clone);
       } catch (e) {
-        // skip windows that fail to clone
-        console.log(`[Arcane SceneCloner] Skipping window: ${e.message}`);
+        // skip windows that fail to clone; a clone already made is released with its destroy watch
+        if (clone && !this._windowClones.includes(clone)) this._dropWindowClone(clone);
+        debugLog(`[Arcane SceneCloner] Skipping window: ${e.message}`);
       }
     }
   }

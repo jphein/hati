@@ -34,3 +34,6 @@ Log out and in on Wayland, then `gnome-extensions enable arcane-cursor@jphein.gi
 
 ## Credit
 Arcane Cursor is a fork of [Hati](https://github.com/szymonwilczek/hati) by Szymon Wilczek, licensed GPL-3.0-or-later; see LICENSE, unchanged. The aura, magnifier, spotlight and presets are his work.
+
+Debug logging is off by default (upstream's `debug.js`). To see the `[Arcane]` log lines, set `HATI_DEBUG=1` in the
+environment of the gnome-shell running the extension, e.g. a nested test session.
