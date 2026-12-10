@@ -293,7 +293,8 @@ export default class HatiExtension extends Extension {
   // never been written, copy JP's upstream Hati values (/org/gnome/shell/extensions/hati/) for every
   // key we share. `dconf dump` runs asynchronously, so enabling never waits on it; the old path is
   // only read.
-  _migrateFromHati(gen, argv = ["dconf", "dump", "/org/gnome/shell/extensions/hati/"]) {
+  // `cancellable` is a test seam: a cancelled one makes the read fail (tools/fixes-checks.sh, check 5)
+  _migrateFromHati(gen, cancellable = null) {
     const s = this._settings;
     if (s.get_boolean("migrated-from-hati")) return;
     const keys = s.settings_schema.list_keys();
@@ -303,10 +304,10 @@ export default class HatiExtension extends Extension {
     }
     try {
       const proc = Gio.Subprocess.new(
-        argv, // dconf dump of the old path; a test passes another reader (tools/fixes-checks.sh, check 5)
+        ["dconf", "dump", "/org/gnome/shell/extensions/hati/"],
         Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE,
       );
-      proc.communicate_utf8_async(null, null, (p, res) => {
+      proc.communicate_utf8_async(null, cancellable, (p, res) => {
         // disabled meanwhile: nothing is written on ANY completion path, a failed read included, so the next
         // enable migrates (merge review r2 item 1)
         if (gen !== this._gen) return;

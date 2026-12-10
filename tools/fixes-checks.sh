@@ -45,7 +45,7 @@ verdict "4b re-enabled after the race" "$(val "$(ev "String(!!$E._containerActor
 # user values and takes its synchronous branch), then the migration runs and must reach its async completion
 ev "const s = $E._settings; for (const k of s.settings_schema.list_keys()) s.reset(k); 'reset'" >/dev/null; sleep 2
 verdict "5a reset left no user value" "$(val "$(ev "const s = $E._settings; s.settings_schema.list_keys().filter((k) => s.get_user_value(k) !== null).join(',') || 'none'")")" none
-ev "$E._migrateFromHati($E._gen - 1, ['printf', '\\\\377']); 'stale, and its read throws (invalid UTF-8)'" >/dev/null; sleep 3
+ev "const c = new imports.gi.Gio.Cancellable(); c.cancel(); $E._migrateFromHati($E._gen - 1, c); 'stale, and its read fails (cancelled)'" >/dev/null; sleep 3
 verdict "5 stale migration writes nothing" "$(val "$(ev "String($E._settings.get_boolean('migrated-from-hati'))")")" false
 
 [ "$FAILS" = 0 ] || { echo "fixes-checks: $FAILS FAIL"; exit 1; }
